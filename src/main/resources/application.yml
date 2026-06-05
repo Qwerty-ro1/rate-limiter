@@ -1,0 +1,22 @@
+server:
+  port: 8080
+
+rate-limiting:
+  enabled: true
+  eviction-interval-ms: 300000
+  rules:
+    public-catalog:
+      path-pattern: /api/v1/public/catalog
+      limit: 5
+      window-seconds: 60
+      key-extractor-type: IP
+    premium-analytics:
+      path-pattern: /api/v1/premium/analytics
+      limit: 100
+      window-seconds: 60
+      key-extractor-type: TOKEN
+    heavy-report:
+      path-pattern: /api/v1/heavy/report
+      limit: 2
+      window-seconds: 60
+      key-extractor-type: IP
