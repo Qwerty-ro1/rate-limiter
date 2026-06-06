@@ -19,9 +19,14 @@ public class RateLimiterProperties {
         private int limit;
         private long windowSeconds;
         private KeyExtractorType keyExtractorType;
+        private AlgorithmType algorithm = AlgorithmType.FIXED_WINDOW;
     }
 
     public enum KeyExtractorType {
         IP, TOKEN
+    }
+
+    public enum AlgorithmType {
+        FIXED_WINDOW, SLIDING_WINDOW
     }
 }
