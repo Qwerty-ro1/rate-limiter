@@ -1,6 +1,18 @@
 server:
   port: 8080
 
+spring:
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      connect-timeout: 1s
+      timeout: 1s
+      lettuce:
+        pool:
+          enabled: false
+        shutdown-timeout: 100ms
+
 rate-limiting:
   enabled: true
   eviction-interval-ms: 300000
@@ -10,13 +22,28 @@ rate-limiting:
       limit: 5
       window-seconds: 60
       key-extractor-type: IP
+      algorithm: FIXED_WINDOW
     premium-analytics:
       path-pattern: /api/v1/premium/analytics
       limit: 100
       window-seconds: 60
       key-extractor-type: TOKEN
+      algorithm: SLIDING_WINDOW
     heavy-report:
       path-pattern: /api/v1/heavy/report
       limit: 2
       window-seconds: 60
       key-extractor-type: IP
+      algorithm: FIXED_WINDOW
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      redis-rate-limiter:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+        record-exceptions:
+          - java.lang.Exception

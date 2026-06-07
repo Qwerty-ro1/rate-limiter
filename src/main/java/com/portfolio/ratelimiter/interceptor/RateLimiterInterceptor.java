@@ -2,11 +2,10 @@ package com.portfolio.ratelimiter.interceptor;
 
 import com.portfolio.ratelimiter.config.RateLimiterProperties;
 import com.portfolio.ratelimiter.config.RateLimiterProperties.RateLimitRule;
-import com.portfolio.ratelimiter.model.FixedWindowBucket;
 import com.portfolio.ratelimiter.strategy.KeyExtractor;
+import com.portfolio.ratelimiter.strategy.RateLimitStrategy;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -21,29 +20,15 @@ public class RateLimiterInterceptor implements HandlerInterceptor {
 
     private final RateLimiterProperties properties;
     private final Map<RateLimiterProperties.KeyExtractorType, KeyExtractor> extractors = new ConcurrentHashMap<>();
+    private final Map<RateLimiterProperties.AlgorithmType, RateLimitStrategy> strategies = new ConcurrentHashMap<>();
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
-    // In-memory tracking storage: "ruleName:clientIdentifier" -> Bucket state
-    private final ConcurrentHashMap<String, FixedWindowBucket> storage = new ConcurrentHashMap<>();
-
-    public RateLimiterInterceptor(RateLimiterProperties properties, List<KeyExtractor> keyExtractors) {
+    public RateLimiterInterceptor(RateLimiterProperties properties,
+                                  List<KeyExtractor> keyExtractors,
+                                  List<RateLimitStrategy> rateLimitStrategies) {
         this.properties = properties;
-        keyExtractors.forEach(extractor -> this.extractors.put(extractor.getType(), extractor));
-    }
-
-    // Evicts buckets whose window has fully elapsed. Runs every 5 minutes.
-    // Worst-case staleness before eviction = windowSeconds + 5 minutes, which is
-    // acceptable for an in-memory Phase 1 store. Phase 2 (Redis + TTL) makes this redundant.
-    @Scheduled(fixedRateString = "${rate-limiting.eviction-interval-ms:300000}")
-    public void evictExpiredBuckets() {
-        long now = Instant.now().getEpochSecond();
-        storage.entrySet().removeIf(entry -> {
-            String rulePrefix = entry.getKey().split(":")[0];
-            RateLimitRule rule = properties.getRules().get(rulePrefix);
-            if (rule == null) return true; // Rule was removed from config — evict orphan
-            long windowEnd = entry.getValue().getWindowStartTimestamp() + rule.getWindowSeconds();
-            return windowEnd < now;
-        });
+        keyExtractors.forEach(e -> this.extractors.put(e.getType(), e));
+        rateLimitStrategies.forEach(s -> this.strategies.put(s.getType(), s));
     }
 
     @Override
@@ -54,7 +39,7 @@ public class RateLimiterInterceptor implements HandlerInterceptor {
 
         String requestUri = request.getRequestURI();
 
-        // 1. Identify if a configured rate limiting rule targets the incoming URI
+        // 1. Match incoming URI against configured rules
         Map.Entry<String, RateLimitRule> matchedRuleEntry = properties.getRules().entrySet().stream()
                 .filter(entry -> pathMatcher.match(entry.getValue().getPathPattern(), requestUri))
                 .findFirst()
@@ -67,7 +52,7 @@ public class RateLimiterInterceptor implements HandlerInterceptor {
         String ruleName = matchedRuleEntry.getKey();
         RateLimitRule rule = matchedRuleEntry.getValue();
 
-        // 2. Delegate to the assigned client identification extraction strategy
+        // 2. Extract client identity
         KeyExtractor extractor = extractors.get(rule.getKeyExtractorType());
         if (extractor == null) {
             throw new IllegalStateException("No KeyExtractor found for type: " + rule.getKeyExtractorType());
@@ -75,7 +60,6 @@ public class RateLimiterInterceptor implements HandlerInterceptor {
 
         String clientKey = extractor.extractKey(request);
 
-        // STRICT SECURITY GUARD: Reject early with 401 if strategy returns null (missing required identification)
         if (clientKey == null) {
             response.setStatus(401);
             response.setContentType("text/plain;charset=UTF-8");
@@ -83,31 +67,25 @@ public class RateLimiterInterceptor implements HandlerInterceptor {
             return false;
         }
 
-        // Construct completely isolated namespace key cache entry
+        // 3. Resolve algorithm strategy for this rule
+        RateLimitStrategy strategy = strategies.get(rule.getAlgorithm());
+        if (strategy == null) {
+            throw new IllegalStateException("No RateLimitStrategy found for algorithm: " + rule.getAlgorithm());
+        }
+
+        // Namespaced storage key: "ruleName:clientKey"
+        // Fixed window strategy appends windowStart internally
+        // Sliding window strategy uses this key directly as the ZSET key
         String storageKey = ruleName + ":" + clientKey;
+
+        // 4. Delegate to strategy — single call, atomic inside Redis Lua
+        int requestsMade = strategy.incrementAndGetCurrentCount(storageKey, rule);
+
         long currentTimestamp = Instant.now().getEpochSecond();
-        long currentWindowStart = currentTimestamp - (currentTimestamp % rule.getWindowSeconds());
+        long windowStart = currentTimestamp - (currentTimestamp % rule.getWindowSeconds());
+        long secondsRemaining = (windowStart + rule.getWindowSeconds()) - currentTimestamp;
 
-        // Single-element array wrapper to transfer state safely out of the concurrent lambda scope
-        // (effectively-final capture requirement — not a thread-safety measure)
-        final int[] requestsMadeHolder = new int[1];
-
-        // 3. Compute current window bucket status AND increment inside the lambda atomically under the map segment lock
-        FixedWindowBucket bucket = storage.compute(storageKey, (key, existingBucket) -> {
-            FixedWindowBucket activeBucket = existingBucket;
-
-            if (activeBucket == null || activeBucket.getWindowStartTimestamp() < currentWindowStart) {
-                activeBucket = new FixedWindowBucket(currentWindowStart);
-            }
-
-            requestsMadeHolder[0] = activeBucket.incrementAndGet();
-            return activeBucket;
-        });
-
-        int requestsMade = requestsMadeHolder[0];
-        long secondsRemaining = (bucket.getWindowStartTimestamp() + rule.getWindowSeconds()) - currentTimestamp;
-
-        // 4. Evaluate enforcement threshold
+        // 5. Enforce limit
         if (requestsMade > rule.getLimit()) {
             response.setStatus(429);
             response.setHeader("X-RateLimit-Limit", String.valueOf(rule.getLimit()));
