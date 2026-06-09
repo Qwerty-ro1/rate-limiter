@@ -20,6 +20,9 @@ public class RateLimiterProperties {
         private long windowSeconds;
         private KeyExtractorType keyExtractorType;
         private AlgorithmType algorithm = AlgorithmType.FIXED_WINDOW;
+        private double refillRatePerSecond = 1.0;
+        private int maxTokens = 0;
+
     }
 
     public enum KeyExtractorType {
@@ -27,6 +30,6 @@ public class RateLimiterProperties {
     }
 
     public enum AlgorithmType {
-        FIXED_WINDOW, SLIDING_WINDOW
+        FIXED_WINDOW, SLIDING_WINDOW, TOKEN_BUCKET
     }
 }

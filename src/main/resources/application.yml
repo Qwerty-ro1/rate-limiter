@@ -34,7 +34,10 @@ rate-limiting:
       limit: 2
       window-seconds: 60
       key-extractor-type: IP
-      algorithm: FIXED_WINDOW
+      algorithm: TOKEN_BUCKET
+      refill-rate-per-second: 0.033
+      max-tokens: 5
+
 
 resilience4j:
   circuitbreaker:
@@ -47,3 +50,12 @@ resilience4j:
         register-health-indicator: true
         record-exceptions:
           - java.lang.Exception
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, metrics, info, ratelimits
+  endpoint:
+    health:
+      show-details: always

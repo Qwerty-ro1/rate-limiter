@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+
+    <conversionRule conversionWord="rlmdc"
+                    converterClass="com.portfolio.ratelimiter.logging.RateLimiterMdcConverter"/>
+
+    <springProfile name="default,dev">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>%d{HH:mm:ss.SSS} %5level [%15.15t] %-40.40logger{39} : %msg%rlmdc%n</pattern>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+    <springProfile name="prod">
+        <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <includeMdcKeyName>rule</includeMdcKeyName>
+                <includeMdcKeyName>clientKey</includeMdcKeyName>
+                <includeMdcKeyName>algorithm</includeMdcKeyName>
+                <includeMdcKeyName>result</includeMdcKeyName>
+                <includeMdcKeyName>requestsMade</includeMdcKeyName>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="JSON_CONSOLE"/>
+        </root>
+    </springProfile>
+
+</configuration>
